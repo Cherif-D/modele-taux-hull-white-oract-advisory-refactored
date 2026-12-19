@@ -1,0 +1,35 @@
+# Date d'evaluation commune a toute la courbe et a la calibration.
+evaluation_date: "29/12/2017"
+
+# Conventions de marche retenues dans le projet.
+conventions:
+  calendar: "TARGET"
+  day_count: "Actual365Fixed"
+
+# Parametres de construction de la courbe zero-coupon.
+curve:
+  zc_rates_path: "data/zc_rates.csv"
+  interpolation: "linear_zero"
+  date_generation: "calendar_days"
+  extrapolation: true
+  max_years: 30.0
+
+# Source des volatilites de swaptions utilisees pour calibrer Hull-White.
+swaption:
+  vols_path: "data/swaption_vols.csv"
+
+# Point de depart numerique pour l'optimisation des parametres.
+model:
+  initial_a: 0.05
+  initial_sigma: 0.01
+
+# Parametres de la simulation Monte Carlo des taux courts.
+simulation:
+  n_paths: 4000
+  horizon_years: 30.0
+  dt_years: 0.25
+  seed: 42
+
+# Dossier racine de tous les livrables generes par `run_all.py`.
+outputs:
+  root: "outputs"

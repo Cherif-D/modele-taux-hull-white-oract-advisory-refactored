@@ -1,194 +1,175 @@
-# Modèle de Taux Hull-White 1 Facteur - Projet de Stage
+# Modèle de taux Hull-White 1 facteur — calibration et génération de scénarios
 
-Projet Python de finance quantitative réalisé en stage chez ORACT Advisory, consacré à la construction de courbe de taux, la calibration du modèle de Hull-White 1 facteur et la simulation Monte Carlo des taux courts.
+Pipeline Python/QuantLib qui construit une courbe zéro-coupon, calibre un modèle de
+Hull-White 1 facteur sur une grille de swaptions, calcule `theta(t)`, simule des
+trajectoires de taux courts par Monte Carlo et vérifie que la courbe moyenne simulée
+reproduit la courbe initiale.
 
-L'objectif du dépôt est de proposer un projet propre, reproductible et défendable, adapté à un contexte de stage en modélisation quantitative des taux d'intérêt.
+## Contexte
 
-## Sommaire
+Projet réalisé pendant mon stage chez Oract Advisory, sur la génération de scénarios
+économiques de taux. Le code a ensuite été restructuré en pipeline modulaire et testé.
+Un point central du travail a été le diagnostic d'un mauvais ajustement de la partie
+longue de la courbe (> 10 ans), dont la cause principale se trouvait dans la construction
+de la courbe d'entrée (voir [Résultats](#résultats)).
 
-1. [Vue d'ensemble](#vue-densemble)
-2. [Ce que fait le projet](#ce-que-fait-le-projet)
-3. [Cadre quantitatif](#cadre-quantitatif)
-4. [Méthodologie retenue](#méthodologie-retenue)
-5. [Architecture du dépôt](#architecture-du-dépôt)
-6. [Installation et exécution](#installation-et-exécution)
-7. [Sorties générées](#sorties-générées)
-8. [Compétences mises en évidence](#compétences-mises-en-évidence)
-9. [Limites du projet](#limites-du-projet)
-10. [Extensions naturelles](#extensions-naturelles)
+Données d'entrée (`data/`) : une courbe de taux zéro-coupon (maturités 0,25 à 30 ans) et
+une grille de 154 volatilités de swaptions (11 expiries × 14 tenors), à la date
+d'évaluation du 29/12/2017. Conventions : calendrier TARGET, base Actual/365 Fixed,
+index Euribor 6M.
 
-## Vue d'ensemble
+## Méthode
 
-Le pipeline implémente une chaîne complète autour du modèle Hull-White 1F:
+**Dynamique du taux court** (sous la probabilité risque-neutre) :
 
-1. lecture de la courbe zéro-coupon de marché;
-2. construction QuantLib de la courbe d'actualisation;
-3. calibration des paramètres `(a, sigma)` sur volatilités de swaptions;
-4. construction de la fonction de dérive `theta(t)`;
-5. simulation Monte Carlo des trajectoires de taux courts;
-6. comparaison de la courbe simulée moyenne avec la courbe cible;
-7. génération automatique de tableaux, figures et rapport final.
+$$dr_t = \big(\theta(t) - a\,r_t\big)\,dt + \sigma\,dW_t$$
 
-Le dépôt a été pensé comme un livrable de stage: lisible, testable et focalisé sur la logique quantitative.
+`a` : vitesse de retour à la moyenne, `sigma` : volatilité, `theta(t)` : drift déterministe
+qui ajuste le modèle à la courbe initiale.
 
-## Ce que fait le projet
+**1. Courbe zéro-coupon** (`src/curve_builder.py`) — courbe QuantLib `ZeroCurve`,
+interpolation linéaire des taux zéro, extrapolation activée. Chaque maturité `T` (en années)
+est convertie en date par `date_évaluation + round(365·T)` jours **calendaires**.
 
-Le projet permet de:
+**2. Calibration de `a` et `sigma`** (`src/calibration.py`) — `SwaptionHelper` QuantLib
+sur les swaptions de la grille, pricing par `JamshidianSwaptionEngine`, optimisation
+Levenberg-Marquardt sur l'erreur de prix relative. Les volatilités sont traitées en
+convention *shifted lognormal* ; le shift vaut `max(0, -min(taux zéro) + 1 %)` pour rester
+défini en taux négatifs.
 
-- charger des données de courbe et de volatilités swaptions;
-- construire la courbe ZC avec conventions de marché cohérentes;
-- diagnostiquer l'alignement de courbe par nœuds et par buckets;
-- calibrer Hull-White 1F via minimisation d'erreur de prix;
-- calculer `theta(t)` sur grille régulière;
-- simuler les taux courts sous dynamique Hull-White;
-- reproduire les prix/taux zéro-coupon moyens depuis la simulation;
-- mesurer les erreurs absolues et relatives selon la maturité;
-- produire automatiquement des sorties `CSV`, `PNG`, `Markdown`;
-- valider les briques principales via tests unitaires.
+**3. `theta(t)`** (`src/hw_theta.py`) — à partir du forward instantané `f(0,t)` de la courbe :
 
-## Cadre quantitatif
+$$\theta(t) = \frac{\partial f(0,t)}{\partial t} + a\,f(0,t) + \frac{\sigma^2}{2a}\left(1 - e^{-2at}\right)$$
 
-Le modèle suit la dynamique short-rate Hull-White 1 facteur:
+La dérivée de `f(0,t)` est calculée par différence finie à droite (le forward d'une courbe
+à zéros linéaires est discontinu aux nœuds).
 
-$$
-dr_t = (\theta(t) - a r_t)\,dt + \sigma\,dW_t
-$$
+**4. Simulation Monte Carlo** (`src/simulation.py`) — décomposition `r_t = x_t + alpha(t)` :
 
-avec:
+$$\alpha(t) = f(0,t) + \frac{\sigma^2}{2a^2}\left(1 - e^{-at}\right)^2$$
 
-- `a` : vitesse de retour à la moyenne;
-- `sigma` : volatilité instantanée;
-- `theta(t)` : dérive déterministe assurant la cohérence avec la courbe initiale.
+$$x_{t+\Delta} = e^{-a\Delta}\,x_t + \sigma\sqrt{\frac{1 - e^{-2a\Delta}}{2a}}\;Z,\qquad Z \sim \mathcal{N}(0,1),\quad x_0 = 0$$
 
-La validation principale consiste à vérifier que la moyenne Monte Carlo reproduit correctement la structure par terme observée en entrée, y compris sur le long terme.
+Le processus d'Ornstein-Uhlenbeck `x_t` est simulé avec sa loi de transition exacte. Les
+facteurs d'actualisation `D(T) = exp(-∫ r_s ds)` sont obtenus par la méthode des trapèzes.
+Paramètres (`config.yaml`) : 4 000 trajectoires, pas de 0,25 an, horizon 30 ans, graine 42.
 
-## Méthodologie retenue
+**5. Validation** (`src/validation.py`, `src/curve_diagnostics.py`) — taux zéro moyen simulé
+`-ln(E[D(T)]) / T` comparé au taux zéro de la courbe initiale, erreurs en points de base
+par bucket de maturité (0–5 ans, 5–10 ans, > 10 ans).
 
-### 1. Courbe de taux
+## Résultats
 
-La courbe zéro-coupon est construite depuis `data/zc_rates.csv` via QuantLib, avec interpolation cohérente et extrapolation contrôlée.
+Chiffres issus de `python run_all.py` avec les données et la configuration du dépôt.
 
-### 2. Calibration
+**Construction de la courbe — erreur aux nœuds d'entrée (pb)**
 
-Les paramètres `(a, sigma)` sont calibrés sur `data/swaption_vols.csv` afin de minimiser l'écart entre prix modèle et prix implicites de marché.
+| Bucket | Ancienne conversion (jours ouvrés) RMSE | Conversion corrigée (jours calendaires) RMSE |
+|:--|--:|--:|
+| 0–5 ans | 12,1 | 0,003 |
+| 5–10 ans | 34,5 | < 1e-10 |
+| > 10 ans | 28,0 | < 1e-10 |
 
-### 3. Theta et simulation
+L'ancienne version convertissait les maturités avec `calendar.advance(..., Days)`, qui compte
+des jours **ouvrés** : l'axe des maturités était étiré et la courbe QuantLib ne passait plus
+par les taux d'entrée. La comparaison avant/après est regénérée à chaque exécution
+(`outputs/reports/curve_alignment_fix_report.md`).
 
-Après calibration, `theta(t)` est évaluée sur une grille annuelle fine puis utilisée pour simuler les trajectoires de taux courts sur horizon long.
+**Calibration** : `a ≈ 9,0·10⁻⁵`, `sigma ≈ 1,06 %`, RMSE de prix 0,0625 (nominal 1).
 
-### 4. Validation
+**Reproduction de la courbe par la simulation (pb)**
 
-Les courbes simulées sont comparées à la courbe cible pour produire des métriques globales et par buckets de maturité.
+| Bucket | RMSE | Erreur max |
+|:--|--:|--:|
+| 0–5 ans | 1,2 | 1,9 |
+| 5–10 ans | 1,6 | 2,8 |
+| > 10 ans | 2,5 | 3,2 |
+| Global | 2,2 | 3,2 |
 
-## Architecture du dépôt
+![Taux zéro-coupon : marché vs moyenne simulée](docs/images/zero_coupon_rates_market_vs_simulation.png)
 
-```text
-project_root/
-├── README.md
-├── requirements.txt
-├── run_all.py
-├── config.yaml
-├── .gitignore
+![Trajectoires simulées du taux court](docs/images/short_rate_paths.png)
+
+<details>
+<summary><code>theta(t)</code> calibré</summary>
+
+![theta(t)](docs/images/theta_t.png)
+
+</details>
+
+### Limites observées
+
+- **Calibration** : la vitesse de retour à la moyenne converge vers `a ≈ 0`, le modèle se
+  comporte quasiment comme un Ho-Lee. Avec deux paramètres constants, HW 1F n'ajuste pas
+  l'ensemble de la grille : l'erreur de prix relative médiane est d'environ 33 %
+  (détail par swaption dans `outputs/tables/calibration_detailed_errors.csv`).
+- **Moyenne du taux court** : avec `a` proche de 0, le terme de convexité
+  `σ²/(2a²)(1 - e^{-at})² ≈ σ²t²/2` est important. La moyenne simulée de `r_t` suit `alpha(t)`
+  (environ 6,8 % à 30 ans) et non le forward `f(0,t)` (environ 1,8 %) ; c'est l'espérance
+  des facteurs d'actualisation qui reproduit la courbe.
+- **Courbe** : l'interpolation linéaire des zéros donne un forward discontinu aux nœuds,
+  d'où l'allure en dents de scie de `theta(t)`.
+
+## Structure
+
+```
+├── run_all.py               # Point d'entrée : exécute toute la pipeline
+├── config.yaml              # Date d'évaluation, chemins des données, paramètres
 ├── data/
-│   ├── zc_rates.csv
-│   └── swaption_vols.csv
+│   ├── zc_rates.csv         # Courbe zéro-coupon (Maturity, Rate)
+│   └── swaption_vols.csv    # Volatilités de swaptions (Expiry, Tenor, Vol)
 ├── src/
-│   ├── __init__.py
-│   ├── curve_builder.py
-│   ├── curve_diagnostics.py
-│   ├── calibration.py
-│   ├── hw_model.py
-│   ├── hw_theta.py
-│   ├── simulation.py
-│   ├── validation.py
-│   ├── plots.py
-│   ├── reporting.py
-│   └── utils.py
-└── tests/
-    ├── test_curve_builder.py
-    ├── test_calibration.py
-    ├── test_simulation.py
-    ├── test_theta.py
-    └── test_validation.py
+│   ├── curve_builder.py     # Chargement CSV et construction de la courbe QuantLib
+│   ├── curve_diagnostics.py # Erreurs aux nœuds, grille dense zéro/forward/discount
+│   ├── calibration.py       # Calibration HW sur swaptions (Jamshidian)
+│   ├── hw_theta.py          # f(0,t), df/dt, theta(t)
+│   ├── simulation.py        # Simulation Monte Carlo r_t = x_t + alpha(t)
+│   ├── validation.py        # Courbe simulée vs courbe cible, par bucket
+│   ├── hw_model.py          # Construction du modèle et prix zéro-coupon P(t,T)
+│   ├── scenario_generator.py# Mise en forme des trajectoires et statistiques
+│   ├── plots.py             # Figures
+│   ├── reporting.py         # Rapport Markdown final
+│   └── utils.py             # Config, logging, grille de temps, buckets
+├── tests/                   # Tests pytest
+└── docs/                    # Notes de théorie, de méthode et d'interprétation
 ```
 
-Le dépôt public est volontairement épuré: les documents de travail (docs, reports, notebooks) restent en local.
+## Installation
 
-## Installation et exécution
-
-### 1. Environnement
-
-Sous Windows:
+Testé avec Python 3.12.
 
 ```bash
 python -m venv .venv
+# Windows
 .venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-Sous Linux/macOS:
-
-```bash
-python3 -m venv .venv
+# Linux / macOS
 source .venv/bin/activate
+
 pip install -r requirements.txt
 ```
 
-### 2. Pipeline complète
+## Lancer la pipeline
 
 ```bash
 python run_all.py
 ```
 
-### 3. Tests
+Durée : environ 40 secondes. Sorties générées (non versionnées) :
+
+- `outputs/tables/` — paramètres calibrés, erreurs de calibration, diagnostics de courbe,
+  `theta(t)`, statistiques de simulation, erreurs de reproduction ;
+- `outputs/figures/` — courbes cible vs reproduite, zoom > 10 ans, erreurs, `theta(t)`,
+  trajectoires ;
+- `outputs/reports/` — `final_report.md` et `curve_alignment_fix_report.md` ;
+- `reports/` — exports détaillés de toutes les trajectoires (CSV, environ 40 Mo).
+
+## Tests
 
 ```bash
-pytest -q
+pytest
 ```
 
-## Sorties générées
-
-Après exécution, les livrables sont produits dans `outputs/`:
-
-- `outputs/tables/calibration_parameters.csv`
-- `outputs/tables/curve_alignment_before_after.csv`
-- `outputs/tables/validation_summary.csv`
-- `outputs/figures/curve_target_vs_reproduced.png`
-- `outputs/figures/curve_zoom_long_end_gt_10y.png`
-- `outputs/reports/final_report.md`
-
-## Compétences mises en évidence
-
-Ce projet met en évidence:
-
-- modélisation de taux d'intérêt en temps continu;
-- calibration de modèle sur instruments de taux;
-- simulation Monte Carlo quantitative;
-- utilisation de QuantLib en Python;
-- validation d'un modèle par indicateurs d'erreur;
-- structuration d'un pipeline de recherche reproductible;
-- industrialisation minimale d'un livrable de stage (tests + reporting).
-
-## Limites du projet
-
-Le projet reste volontairement ciblé:
-
-- modèle 1 facteur (pas de multifactoriel);
-- calibration sur jeu de données donné;
-- pas de calibration dynamique rolling;
-- pas de contraintes réglementaires de production;
-- pas d'interface applicative.
-
-## Extensions naturelles
-
-Les extensions les plus pertinentes seraient:
-
-- calibration rolling sur différentes dates de marché;
-- comparaison Hull-White vs G2++;
-- ajout d'instruments de validation (caps/floors, swaptions exotiques);
-- étude de sensibilité plus poussée sur `(a, sigma)` et sur la courbe d'entrée;
-- packaging applicatif (API ou dashboard).
-
-## En une phrase
-
-Ce dépôt présente une implémentation stage-ready du modèle Hull-White 1 facteur, avec une chaîne complète de courbe, calibration, simulation et validation, pensée pour être lisible, robuste et présentable sur GitHub.
+Les tests couvrent : la construction de la courbe (monotonie des discounts, alignement
+aux nœuds), la calibration (paramètres positifs), `theta(t)` (valeurs finies, absence de
+pics aux nœuds), la simulation (dimensions, `D(0) = 1`, `E[D(T)] ≈ P(0,T)` à l'erreur
+Monte Carlo près) et les tables de validation.
