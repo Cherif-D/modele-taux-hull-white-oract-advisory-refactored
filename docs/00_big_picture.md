@@ -17,7 +17,6 @@ Le projet prend une courbe zéro-coupon et une surface de volatilités de swapti
 ## Utilité
 - Technique: fiabiliser la chaîne courbe -> calibration -> simulation.
 - Métier: produire des scénarios de taux défendables.
-- Pédagogique: fournir un support clair pour oral/entretien.
 
 ## Résumé simple
 On force le modèle à être cohérent avec la courbe de départ, puis on mesure précisément où il échoue encore, surtout sur la partie longue de la courbe.

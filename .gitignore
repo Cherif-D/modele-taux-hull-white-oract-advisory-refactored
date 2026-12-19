@@ -23,8 +23,6 @@ notebooks/
 data/private/
 
 # Fichiers d'outils locaux
-.claude/
-CLAUDE.md
 .vscode/
 .idea/
 .DS_Store
